@@ -1,0 +1,79 @@
+name: Release
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths-ignore:
+      - "CLAUDE.md"
+      - "PROMPT.md"
+      - "README.md"
+      - ".gitignore"
+      - ".claude/**"
+      - ".github/**"
+      - "tests/**"
+      - "docs/**"
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Run offline tests
+        run: |
+          python -m pip install uv
+          uv run --locked pytest -q
+          node --test tests/extension.test.cjs
+
+      - name: Extract version and generate tag
+        id: version
+        run: |
+          VERSION=$(grep -m1 '^version' pyproject.toml | sed 's/.*"\(.*\)".*/\1/')
+          SHORT_SHA=$(echo "$GITHUB_SHA" | cut -c1-7)
+          TAG="v${VERSION}-${SHORT_SHA}"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+
+      - name: Check if tag exists
+        id: check_tag
+        run: |
+          if git ls-remote --tags origin "refs/tags/${{ steps.version.outputs.tag }}" | grep -q .; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Package source
+        if: steps.check_tag.outputs.exists == 'false'
+        run: |
+          TAG="${{ steps.version.outputs.tag }}"
+          PREFIX="xiaohongshu-skills-${TAG}"
+          git archive --prefix="${PREFIX}/" -o "${PREFIX}.tar.gz" HEAD
+          git archive --prefix="${PREFIX}/" -o "${PREFIX}.zip" HEAD
+          unzip -t "${PREFIX}.zip"
+          unzip -Z1 "${PREFIX}.zip" | grep -Fx "${PREFIX}/extension/manifest.json"
+          tar tzf "${PREFIX}.tar.gz" | grep -Fx "${PREFIX}/extension/manifest.json"
+
+      - name: Create GitHub Release
+        if: steps.check_tag.outputs.exists == 'false'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${{ steps.version.outputs.tag }}"
+          PREFIX="xiaohongshu-skills-${TAG}"
+          gh release create "$TAG" \
+            "${PREFIX}.tar.gz" \
+            "${PREFIX}.zip" \
+            --title "$TAG" \
+            --generate-notes
